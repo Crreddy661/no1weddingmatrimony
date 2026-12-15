@@ -1,9 +1,8 @@
-require('dotenv').config();
+﻿require('dotenv').config();
 const express = require('express');
 const { initializeApp, cert, getApps } = require('firebase-admin/app');
 const { getAuth } = require('firebase-admin/auth');
 const { getFirestore, FieldValue } = require('firebase-admin/firestore');
-const nodemailer = require('nodemailer');
 const cors = require('cors');
 const helmet = require('helmet');
 const rateLimit = require('express-rate-limit');
@@ -11,6 +10,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 
 const app = express();
+app.set('trust proxy', 1);
 app.use(helmet());
 app.use(express.json());
 
@@ -54,17 +54,34 @@ const otpLimiter = rateLimit({
   message: { success: false, message: 'Too many OTP requests. Please try again after 15 minutes.' }
 });
 
-function createTransporter() {
-  return nodemailer.createTransport({
-    host: process.env.SMTP_HOST || 'smtp.gmail.com',
-    port: Number(process.env.SMTP_PORT || 587),
-    secure: false,
-    auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS }
+async function sendEmailViaBrevo({ senderName, toEmail, subject, htmlContent }) {
+  if (!process.env.BREVO_API_KEY) {
+    throw new Error('BREVO_API_KEY is missing in Render Environment Variables');
+  }
+  const senderEmail = process.env.BREVO_SENDER_EMAIL || 'crreddy661@gmail.com';
+  const response = await fetch('https://api.brevo.com/v3/smtp/email', {
+    method: 'POST',
+    headers: {
+      'accept': 'application/json',
+      'api-key': process.env.BREVO_API_KEY.trim(),
+      'content-type': 'application/json'
+    },
+    body: JSON.stringify({
+      sender: { name: senderName, email: senderEmail },
+      to: [{ email: toEmail }],
+      subject,
+      htmlContent
+    })
   });
+
+  if (!response.ok) {
+    const errorDetail = await response.text();
+    throw new Error(`Brevo API (${response.status}): ${errorDetail}`);
+  }
 }
 
 function hashOtp(otp, email) {
-  return crypto.createHash('sha256').update(`${email}:${otp}:${process.env.SMTP_PASS || 'salt'}`).digest('hex');
+  return crypto.createHash('sha256').update(`${email}:${otp}:${process.env.BREVO_API_KEY || process.env.SMTP_PASS || 'salt'}`).digest('hex');
 }
 
 async function findActiveMasterAdmin(uid, email) {
@@ -117,11 +134,11 @@ app.post('/api/admin/send-otp', otpLimiter, async (req, res) => {
       lastSentAt: FieldValue.serverTimestamp()
     });
 
-    await createTransporter().sendMail({
-      from: `"NO1 WEDDING MATRIMONY Security" <${process.env.SMTP_USER}>`,
-      to: email,
+    await sendEmailViaBrevo({
+      senderName: 'NO1 WEDDING MATRIMONY Security',
+      toEmail: email,
       subject: 'Master Admin Login Verification OTP - NO1 WEDDING MATRIMONY',
-      html: `<div style="font-family:Arial,sans-serif;max-width:480px;margin:auto;border:2px solid #D4AF37;border-radius:12px;padding:24px;background:#FFFDF7;"><h2 style="color:#6B0F1A;text-align:center;">NO1 WEDDING MATRIMONY</h2><p>Your Master Admin Login Verification Code is:</p><div style="font-size:32px;font-weight:bold;letter-spacing:6px;text-align:center;color:#6B0F1A;padding:16px;background:#F9EED2;border-radius:8px;margin:16px 0;">${otp}</div><p style="font-size:13px;color:#555;">Expires in 5 minutes. Max 3 attempts.</p></div>`
+      htmlContent: `<div style="font-family:Arial,sans-serif;max-width:480px;margin:auto;border:2px solid #D4AF37;border-radius:12px;padding:24px;background:#FFFDF7;"><h2 style="color:#6B0F1A;text-align:center;">NO1 WEDDING MATRIMONY</h2><p>Your Master Admin Login Verification Code is:</p><div style="font-size:32px;font-weight:bold;letter-spacing:6px;text-align:center;color:#6B0F1A;padding:16px;background:#F9EED2;border-radius:8px;margin:16px 0;">${otp}</div><p style="font-size:13px;color:#555;">Expires in 5 minutes. Max 3 attempts.</p></div>`
     });
 
     await db.collection('audit_logs').add({
@@ -209,17 +226,17 @@ app.post('/api/customer/send-otp', otpLimiter, async (req, res) => {
       lastSentAt: FieldValue.serverTimestamp()
     });
 
-    await createTransporter().sendMail({
-      from: `"NO1 WEDDING MATRIMONY" <${process.env.SMTP_USER}>`,
-      to: email,
+    await sendEmailViaBrevo({
+      senderName: 'NO1 WEDDING MATRIMONY',
+      toEmail: email,
       subject: 'Registration Email Verification OTP - NO1 WEDDING MATRIMONY',
-      html: `<div style="font-family:Arial,sans-serif;max-width:480px;margin:auto;border:2px solid #D4AF37;border-radius:12px;padding:24px;background:#FFFDF7;"><h2 style="color:#6B0F1A;text-align:center;">NO1 WEDDING MATRIMONY</h2><p>Welcome! Your Email Verification Code for new registration is:</p><div style="font-size:32px;font-weight:bold;letter-spacing:6px;text-align:center;color:#6B0F1A;padding:16px;background:#F9EED2;border-radius:8px;margin:16px 0;">${otp}</div><p style="font-size:13px;color:#555;">Valid for 10 minutes. Do not share this code with anyone.</p></div>`
+      htmlContent: `<div style="font-family:Arial,sans-serif;max-width:480px;margin:auto;border:2px solid #D4AF37;border-radius:12px;padding:24px;background:#FFFDF7;"><h2 style="color:#6B0F1A;text-align:center;">NO1 WEDDING MATRIMONY</h2><p>Welcome! Your Email Verification Code for new registration is:</p><div style="font-size:32px;font-weight:bold;letter-spacing:6px;text-align:center;color:#6B0F1A;padding:16px;background:#F9EED2;border-radius:8px;margin:16px 0;">${otp}</div><p style="font-size:13px;color:#555;">Valid for 10 minutes. Do not share this code with anyone.</p></div>`
     });
 
     return res.json({ success: true, message: `Verification OTP sent to ${email}.` });
   } catch (err) {
     console.error('Customer Send OTP Error:', err);
-    return res.status(500).json({ success: false, message: 'Failed to send verification OTP.' });
+    return res.status(500).json({ success: false, message: 'Failed to send verification OTP: ' + err.message });
   }
 });
 
@@ -260,7 +277,6 @@ app.post('/api/customer/verify-otp', otpLimiter, async (req, res) => {
   }
 });
 
-
 // ================= EMPLOYEE LOGIN EMAIL OTP =================
 app.post('/api/employee/send-otp', otpLimiter, async (req, res) => {
   try {
@@ -300,11 +316,11 @@ app.post('/api/employee/send-otp', otpLimiter, async (req, res) => {
       lastSentAt: FieldValue.serverTimestamp()
     });
 
-    await createTransporter().sendMail({
-      from: `"NO1 WEDDING MATRIMONY Security" <${process.env.SMTP_USER}>`,
-      to: email,
+    await sendEmailViaBrevo({
+      senderName: 'NO1 WEDDING MATRIMONY Security',
+      toEmail: email,
       subject: `Employee Portal Login OTP (${empId}) - NO1 WEDDING MATRIMONY`,
-      html: `<div style="font-family:Arial,sans-serif;max-width:480px;margin:auto;border:2px solid #D4AF37;border-radius:12px;padding:24px;background:#FFFDF7;"><h2 style="color:#6B0F1A;text-align:center;">NO1 WEDDING MATRIMONY</h2><p>Employee Portal 2-Step Verification Code for <b>${empId}</b>:</p><div style="font-size:32px;font-weight:bold;letter-spacing:6px;text-align:center;color:#6B0F1A;padding:16px;background:#F9EED2;border-radius:8px;margin:16px 0;">${otp}</div><p style="font-size:13px;color:#555;">Valid for 5 minutes. Max 3 attempts.</p></div>`
+      htmlContent: `<div style="font-family:Arial,sans-serif;max-width:480px;margin:auto;border:2px solid #D4AF37;border-radius:12px;padding:24px;background:#FFFDF7;"><h2 style="color:#6B0F1A;text-align:center;">NO1 WEDDING MATRIMONY</h2><p>Employee Portal 2-Step Verification Code for <b>${empId}</b>:</p><div style="font-size:32px;font-weight:bold;letter-spacing:6px;text-align:center;color:#6B0F1A;padding:16px;background:#F9EED2;border-radius:8px;margin:16px 0;">${otp}</div><p style="font-size:13px;color:#555;">Valid for 5 minutes. Max 3 attempts.</p></div>`
     });
 
     await db.collection('audit_logs').add({
